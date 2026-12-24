@@ -4,6 +4,10 @@ All notable changes to herdr-automatic-rename are documented here. The format fo
 
 ## [Unreleased]
 
+### Changed
+
+- An agent that starts or stops working no longer makes the plugin re-check every tab when nothing else has changed, so a session with many busy agents uses far less CPU.
+
 ## [0.15.0] - 2026-10-22
 
 ### Added
