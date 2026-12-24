@@ -103,6 +103,7 @@ unset _ar_sock_dir _ar_sock_parent _ar_session
 STATE_FILE="$STATE_DIR/state.json"
 LOCK_DIR="$STATE_DIR/lock"
 RERUN_FLAG="$STATE_DIR/rerun"
+SETTLED_FILE="$STATE_DIR/settled"
 CONFIG_FILE="${HERDR_AUTOMATIC_RENAME_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/herdr-automatic-rename/config.sh}"
 
 # `task` is the shape a TITLE arrives in: control characters gone, the leading run
@@ -825,6 +826,10 @@ ar_state_load() {
 # on the line before the substitution.
 ar_state_rows() { [ -n "${AR_STATE_ROWS_LOADED:-}" ] || ar_state_load; }
 
+# ar_state_stale - a writer is about to change the file: the loaded rows go, and
+# the pass counts as unsettled, in case the write fails.
+ar_state_stale() { AR_STATE_ROWS_LOADED=""; ar_unsettled; }
+
 # ar_state_fields <key> -> "<enabled><SEP><auto><SEP><ws><SEP><seeded><SEP><tagged>"
 # for that key, empty throughout when nothing is known about it. A scan of the
 # loaded rows, no fork: the five fields the opt-out machine reads together are
@@ -855,7 +860,7 @@ ar_state_fields() { # <key>
 }
 ar_state_set() { # <tab_id> <auto-name> <enabled true|false> [ws] [tagged true|""]
   local base tmp
-  AR_STATE_ROWS_LOADED=""                  # the loaded rows are about to be stale
+  ar_state_stale
   base=$(ar_state_read) || return 1        # unreadable: leave the file alone
   # A write that did not land reports it. Ownership IS this file, so swallowing a
   # full disk or an unwritable state directory told the reset action a tab was
@@ -888,7 +893,7 @@ ar_state_retag() { # <tab_id> <0|1>
   local base tmp cur=0 filter
   case "$(ar_state_fields "$1")" in *"${AR_ROW_SEP}true") cur=1 ;; esac
   [ "$cur" = "$2" ] && return 0
-  AR_STATE_ROWS_LOADED=""                  # the loaded rows are about to be stale
+  ar_state_stale
   base=$(ar_state_read) || return 1        # unreadable: leave the file alone
   tmp=$(mktemp "$STATE_DIR/.state.XXXXXX") || return 1
   # The two filters are jq programs: $t is jq's --arg variable, not a shell
@@ -905,7 +910,7 @@ ar_state_retag() { # <tab_id> <0|1>
 }
 ar_state_del() { # <tab_id>
   local tmp
-  AR_STATE_ROWS_LOADED=""
+  ar_state_stale
   tmp=$(mktemp "$STATE_DIR/.state.XXXXXX") || return 0
   local base
   base=$(ar_state_read) || { rm -f "$tmp"; return 0; }   # unreadable: leave it alone
@@ -942,7 +947,7 @@ ar_state_prune() { # <keep tab_ids...> - drop entries for tabs that no longer ex
   # turn through the lock's residual race. Both sides are compact JSON
   # (ar_state_read slurps through `jq -c`), so a byte comparison is exact.
   [ -n "$pruned" ] && [ "$pruned" != "$base" ] || return 0
-  AR_STATE_ROWS_LOADED=""
+  ar_state_stale
   tmp=$(mktemp "$STATE_DIR/.state.XXXXXX") || return 0
   if printf '%s' "$pruned" > "$tmp"; then mv "$tmp" "$STATE_FILE"; else rm -f "$tmp"; fi
 }
@@ -1378,11 +1383,11 @@ ar_tab_name() {
   # foreground process; both leave prog empty. Fail so the caller keeps the tab's
   # current name, rather than falling through to ar_format "" "" -> $SHELL_NAME
   # and clobbering (e.g.) an "nvim" tab with "zsh" on a blip.
-  info=$(ar_pane_program "$pane") || { ar_trace "$1 process-info failed for pane $pane"; return 1; }
+  info=$(ar_pane_program "$pane") || { ar_unsettled; ar_trace "$1 process-info failed for pane $pane"; return 1; }
   ar_split_program "$info"
   prog=$AR_PROG
   cmd=$AR_CMD
-  [ -n "$prog" ] || { ar_trace "$1 no foreground program in pane $pane"; return 1; }
+  [ -n "$prog" ] || { ar_unsettled; ar_trace "$1 no foreground program in pane $pane"; return 1; }
   # An agent installed through npm or npx fronts as its runtime, so the tab would
   # be named "node" for a pane herdr knows is running codex. Where the foreground
   # program is one of those runtimes AND herdr reports an agent for the pane, its
@@ -1811,7 +1816,7 @@ ar_state_prune_ws() {
                          or ((.key | ltrimstr("ws:")) as $w | $keep | index($w))))' \
     2>/dev/null) || return 0
   [ -n "$pruned" ] && [ "$pruned" != "$base" ] || return 0
-  AR_STATE_ROWS_LOADED=""
+  ar_state_stale
   tmp=$(mktemp "$STATE_DIR/.state.XXXXXX") || return 0
   if printf '%s' "$pruned" > "$tmp"; then mv "$tmp" "$STATE_FILE"; else rm -f "$tmp"; fi
 }
@@ -1833,11 +1838,11 @@ ar_state_prune_ws() {
 ar_renumber_workspaces() {
   local json=$1 rows wid label pos base lprefix dedupe want ibase track seen=""
   AR_WS_BASES=""
-  [ -n "$json" ] || return 0
+  [ -n "$json" ] || { ar_unsettled; return 0; }
   # Read with its status: a jq that fails after emitting some rows would leave
   # the missing workspaces out of the keep list, and ar_state_prune_ws would drop
   # their records. Nothing is numbered or pruned from a row set that is not whole.
-  rows=$(ar_workspace_positions "$json" "$(ar_collapsed_spaces)") || return 0
+  rows=$(ar_workspace_positions "$json" "$(ar_collapsed_spaces)") || { ar_unsettled; return 0; }
   [ -n "$rows" ] || return 0
   AR_WS_IDENTITY=""
   AR_WS_PANEDIR=""
@@ -1948,7 +1953,7 @@ ar_ws_base() {
 
 ar_reconcile_tabs() {
   local wsjson=$1 w wslabel wsbase tjson rows tid label pcount foc base0 base named name i want notag tag tagok
-  [ -n "$wsjson" ] || return 0
+  [ -n "$wsjson" ] || { ar_unsettled; return 0; }
   # The workspace's own label comes down with its id: a tab in the workspace
   # named after its own directory drops that half of its name (ar_context_dir),
   # and the numbering prefix comes off first because what it is compared against
@@ -2294,7 +2299,7 @@ ar_renumber_agents() {
     (.result.agents // .agents // [])[]
     | [ (.pane_id // .terminal_id // "" | clean), (.name // .agent // "" | clean),
         (.agent_session.agent // .agent // "" | clean) ]
-      | join([31] | implode)' 2>/dev/null)
+      | join([31] | implode)' 2>/dev/null) || ar_unsettled
   [ -n "$rows" ] || return 0
 
   # Revert to detection (strip our "[N]") on uninstall, with agent numbering
@@ -2424,7 +2429,7 @@ $agents"
         $t, ($t | ascii_downcase),
         (($dir | split("/") | last) // "" | ascii_downcase), $dir,
         (.agent_session.value | clean), (.tokens.topic | clean) ]
-    | join([31] | implode)' 2>/dev/null) || return 0
+    | join([31] | implode)' 2>/dev/null) || { ar_unsettled; return 0; }
   while IFS=$AR_ROW_SEP read -r pid kind name label title mirror \
       ttl ttl_lc dir_lc dir session topic; do
     [ -n "$pid" ] && [ "$mirror" = "false" ] || continue
@@ -2626,6 +2631,62 @@ label: $label"
 }
 
 # ======================================================================
+# settled passes: what lets pane.agent_status_changed skip one
+# ======================================================================
+# A pass with no failure or state write leaves a checksum of what it read in
+# $SETTLED_FILE. herdr reports every start and stop of every agent, and an event
+# that finds the same checksum would only repeat that pass, so it stops there.
+# A pass voids the old one before it renames, so one killed halfway leaves none.
+#
+# The program running in a pane is not in it, since asking takes a herdr call per
+# tab. A shell hook run voids it instead, and any other event samples the program.
+
+# ar_unsettled - something is left for the next event: a failed call, a state
+# write that may fail, or an answer the checksum does not cover. The file is the
+# flag because names are computed in subshells, where a variable would be lost.
+ar_unsettled() { [ ! -f "$SETTLED_FILE" ] || rm -f "$SETTLED_FILE"; }
+
+# ar_herdr <args...> - run herdr. ar_main points $HERDR here, so a call that fails
+# counts as unsettled wherever it is made.
+ar_herdr() { "$AR_HERDR_CLI" "$@" || { ar_unsettled; return 1; }; }
+
+# ar_cat <file...> - the ones that exist; rc 1 when one of them cannot be read.
+ar_cat() {
+  local f
+  for f in "$@"; do [ ! -e "$f" ] || cat "$f" || return 1; done
+}
+
+# ar_pass_key <snapshot> -> the checksum, or rc 1 when an input cannot be read.
+#
+# The snapshot goes in whole except for the fields deleted here, which change
+# while an agent works and name nothing, so a field a later herdr adds or a later
+# rule reads counts without being listed. An agent's status does pick the pane
+# that names a split tab, and that pick is in the reshaped tabs beside it. Titles
+# lose their spinner through the same `task` the names do.
+ar_pass_key() {
+  local rows line dir
+  [ -n "${AR_SOURCES_SUM:-}" ] && [ -n "$AR_SNAP_TABS_JSON" ] || return 1
+  rows=$(printf '%s\n' "$1" "$AR_SNAP_TABS_JSON" | jq -c -r -s "$AR_JQ_CLEAN$AR_JQ_TASK"'
+    map(.result.snapshot // .snapshot // .result)
+    | (.[] | .workspaces, .tabs, .panes, .agents | arrays | .[]) |=
+        ( del(.agent_status, .state_change_seq, .completion_seq, .revision, .scroll)
+        | (.terminal_title, .terminal_title_stripped | strings) |= task("") )
+    | ., (.[0].panes // [] | map(.foreground_cwd // .cwd | clean) | unique[])' \
+    2>/dev/null) || return 1
+  dir=$(ar_herdr_session_dir)
+  {
+    printf '%s\n' "$AR_SOURCES_SUM" "$(ar_host_tag)"
+    ar_cat "$STATE_FILE" "$dir/session.json" "$(ar_herdr_client_prefs)" \
+      "${HERDR_CONFIG_FILE:-$dir/config.toml}" 2>/dev/null || exit 1
+    # The document, then one line per directory, which stands for its branch.
+    while IFS= read -r line; do
+      case $line in /*) ar_git_head "$line"; line="$AR_GIT_HEAD $AR_GIT_DEFAULT" ;; esac
+      printf '%s\n' "$line"
+    done <<< "$rows"
+  } | cksum
+}
+
+# ======================================================================
 # passes
 # ======================================================================
 
@@ -2656,6 +2717,7 @@ ar_reconcile() {
   # detection (`pane process-info`) is unaffected -- the snapshot carries panes but
   # not each pane's foreground process, so naming still samples per named tab.
   AR_HAVE_SNAPSHOT=0
+  AR_PASS_KEY=""
   AR_SNAP_TABS_JSON=""
   AR_SNAP_AGENTS_JSON=""
   snap=$("$HERDR" api snapshot 2>/dev/null) || snap=""
@@ -2719,6 +2781,12 @@ ar_reconcile() {
         '{result:{panes:((.result.snapshot // .snapshot).panes // [])}}' 2>/dev/null)
       [ -n "$AR_PANES_JSON" ] || AR_PANES_JSON='{"result":{"panes":[]}}'
     fi
+    AR_PASS_KEY=$(ar_pass_key "$snap") || AR_PASS_KEY=""
+    if [ -n "${AR_MAY_SKIP:-}" ] && [ -n "$AR_PASS_KEY" ] \
+       && [ "$(cat "$SETTLED_FILE" 2>/dev/null)" = "$AR_PASS_KEY" ]; then
+      ar_trace "skipped: nothing changed since the last pass"
+      return 0
+    fi
   else
     ar_trace "per-list fallback: no usable api snapshot"
     wsjson=$("$HERDR" workspace list 2>/dev/null) || wsjson=""
@@ -2738,6 +2806,7 @@ ar_reconcile() {
       fi
     fi
   fi
+  { printf 'pending' > "$SETTLED_FILE"; } 2>/dev/null || AR_PASS_KEY=""
   # ar_index_pass decides which of these have work to do (numbering, or the
   # strip a named-and-off kind asks for). Tabs carry an extra arm because they
   # are the only kind we NAME, so that pass runs whatever the numbering says.
@@ -2757,6 +2826,7 @@ ar_reconcile() {
     if AR_MIRROR_TABS=$(ar_mirror_tabs "$mjson"); then
       ar_reconcile_tabs "$wsjson"
     else
+      AR_TABS_PARTIAL=1
       ar_trace "tabs left alone: no pane list to tell herdr-mirror's tabs by"
     fi
     # AR_SEEN_TABS is a space-joined list and ar_state_prune takes one tab id per
@@ -2780,6 +2850,9 @@ ar_reconcile() {
   else
     ar_name_panes "" "$lpanes"
   fi
+  # A pass that could not read the tabs or the store is not settled either.
+  [ -z "${AR_TABS_PARTIAL:-}${AR_STATE_ROWS_BAD:-}" ] || ar_unsettled
+  [ -z "$AR_PASS_KEY" ] || [ ! -f "$SETTLED_FILE" ] || printf '%s' "$AR_PASS_KEY" > "$SETTLED_FILE"
   # The force was for this pass. ar_run can loop the reconcile when events land
   # while it runs, and a tab still forced on a later loop is a tab whose opt-out
   # check is still bypassed: rename it by hand inside that window and the next loop
@@ -2802,6 +2875,7 @@ ar_reconcile() {
 # flicker); a construct wrapping nvim samples as nvim. On sampling failure
 # rename nothing -- never guess.
 ar_fast_once() {
+  ar_unsettled        # a program started or ended, which no checksum covers
   # The workspace goes first so the tab can dedupe against the name the
   # workspace ends the prompt with. The other order leaves the tab repeating the
   # workspace's own name (a tab reading "project-b > zsh" inside project-b) at
@@ -3025,7 +3099,9 @@ ar_run() {
   ar_trace "lock acquired: $mode $want pass"
   local guard=0
   while :; do
-    rm -f "$RERUN_FLAG" 2>/dev/null || true
+    # A flag that was there is another event's request, and that is owed a pass.
+    AR_MAY_SKIP=""
+    rm "$RERUN_FLAG" 2>/dev/null || [ "$MODE" != "pane.agent_status_changed" ] || AR_MAY_SKIP=1
     # The state rows are loaded once per PASS, not per process: the lock is let
     # go and retaken between two turns of this loop, and whoever held it in
     # between wrote to the file this process would otherwise still be reading
@@ -3064,9 +3140,18 @@ ar_main() {
   }
   command -v jq >/dev/null 2>&1 || ar_prereq_fail "${1:-}" "jq not found"
   command -v "$HERDR" >/dev/null 2>&1 || ar_prereq_fail "${1:-}" "herdr not found: $HERDR"
+  AR_HERDR_CLI=$HERDR
+  HERDR=ar_herdr
   mkdir -p "$STATE_DIR" 2>/dev/null || ar_prereq_fail "${1:-}" "cannot create $STATE_DIR"
   ar_state_seed
 
+  # Summed before they are read, so an edit that lands mid-run differs from it. A
+  # shell hook names by its own shell and --clear strips, so neither may vouch for
+  # an event's pass (see ar_pass_key).
+  case "${1:-}" in
+    preexec | precmd | clear | --clear) AR_SOURCES_SUM="" ;;
+    *) AR_SOURCES_SUM=$(ar_cat "$AR_ROOT"/*.sh "$CONFIG_FILE" 2>/dev/null | cksum) || AR_SOURCES_SUM="" ;;
+  esac
   # Config overrides must load BEFORE naming.sh (its defaults only fill unset vars).
   # The config path is the user's, resolved at runtime, so shellcheck has no file
   # to read here.

@@ -13,6 +13,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 SHELL_NAME=zsh
 # shellcheck source=naming.sh
 . "$here/../naming.sh"
+SB=$(mktemp -d "${TMPDIR:-/tmp}/hal-tr.XXXXXX")
+export XDG_STATE_HOME="$SB/state"   # the engine fixes its state paths when sourced
 # The engine too, for the jq definitions a topic is cleaned and folded through
 # (AR_JQ_CLEAN / AR_JQ_TASK) and for AR_ROW_SEP. Sourcing it defines its
 # functions and runs nothing, which is what tests/test_naming.sh relies on too.
@@ -21,7 +23,6 @@ SHELL_NAME=zsh
 # shellcheck source=transcript.sh
 . "$here/../transcript.sh"
 
-SB=$(mktemp -d "${TMPDIR:-/tmp}/hal-tr.XXXXXX")
 export CLAUDE_CONFIG_DIR="$SB/claude"
 ID=647693ed-d633-4871-b7ee-5f5e4b5728ea
 DIR=/Users/tester/dev/api
