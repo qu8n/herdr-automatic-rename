@@ -132,6 +132,7 @@ ar_transcript_topic() {
   AR_TRANSCRIPT_TOPIC_LC=""
   [ "${AGENT_TRANSCRIPT:-1}" = "1" ] || return 1
   [ "$1" = "$AR_TRANSCRIPT_AGENT" ] || return 1
+  ar_unsettled                      # the topic can change with nothing else saying so
   ar_transcript_file "$2" "$3" || return 1
   # `last(inputs)` and `first(inputs)` rather than a trailing `tail -n1`/`head
   # -n1`: the answer is picked inside the jq that is already running, which is

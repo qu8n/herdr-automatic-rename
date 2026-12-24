@@ -49,6 +49,7 @@ Every function uses the `ar_` prefix.
 ### Design decisions
 
 - **One idempotent pass.** Every event runs the same reconcile, and a rename happens only when a label is wrong. Re-running is always safe, and herdr re-firing `tab.renamed` cannot loop.
+- **A status change skips a pass that would repeat.** herdr sends `pane.agent_status_changed` whenever an agent starts or stops. A pass with no failure or state write leaves a checksum of its inputs, and a status event that finds the same checksum stops there. The herdr snapshot goes in whole minus a short list of noisy fields, so a new field causes a pass rather than a missed rename. A pass that reads a transcript leaves no checksum. The trade-off: a program started in a pane without the shell hook, or an edit to a file `config.sh` sources, waits for the next event of any other kind.
 - **Hand renames win.** herdr has no auto/manual flag. The plugin records each name it sets. A label that does not match the record was typed by a person, so the plugin stops naming that item until `reset`.
 - **Record only what landed.** A name is recorded only after the rename succeeds. Otherwise a failed rename would look like a hand rename and opt the tab out.
 - **One worker per burst.** A `mkdir` lock with a rerun flag collapses a burst of events into one pass. Actions wait for the lock, since their request cannot be handed to another process.
@@ -64,7 +65,7 @@ Local files only.
 | Store | Path | Contents |
 | --- | --- | --- |
 | Config | `~/.config/herdr-automatic-rename/config.sh` | bash variables (see `config.example.sh`) |
-| State | `~/.local/state/herdr-automatic-rename/`, under `sessions/<name>/` for a named session | `state.json`, the lock, the rerun flag, `trace.log` |
+| State | `~/.local/state/herdr-automatic-rename/`, under `sessions/<name>/` for a named session | `state.json`, the lock, the rerun flag, the last pass's checksum (`settled`), `trace.log` |
 | herdr files (read only) | herdr's state dir | `session.json` and the client file, for workspace directories and sidebar collapse |
 
 `state.json` holds one record per `tab_id` and per `ws:<workspace_id>`: the last name set, and whether naming is on. The paths are fixed because the shell hooks run outside herdr and never see `HERDR_PLUGIN_*` variables.
